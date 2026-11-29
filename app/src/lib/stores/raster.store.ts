@@ -1,7 +1,7 @@
 import { writable, get } from 'svelte/store';
 import type { RasterLayer } from '$lib/types';
 import { toastStore } from '$lib/stores/toast.store';
-import { loadAndProcessGeoTIFF, recolorRasterData, COLORMAPS, DEFAULT_COLORMAP } from '$lib/components/Map/utils/geoTiffProcessor';
+import { loadAndProcessGeoTIFF, recolorRasterData, COLORMAPS, DEFAULT_COLORMAP, DIVERGING_COLORMAP_IDS } from '$lib/components/Map/utils/geoTiffProcessor';
 
 // Display label overrides for color-scale ids whose auto-derived (title-cased)
 // label isn't what we want shown in the picker. Omit an id here to just
@@ -20,14 +20,24 @@ const COLORMAP_LABEL_OVERRIDES: Record<string, string> = {
   ylgn: 'Yellow-Green',
   ylgnbu: 'Yellow-Green-Blue',
   ylorbr: 'Yellow-Orange-Brown',
-  ylorrd: 'Yellow-Orange-Red'
+  ylorrd: 'Yellow-Orange-Red',
+  // ColorBrewer diverging schemes
+  brbg: 'Brown-Blue-Green',
+  piyg: 'Pink-Yellow-Green',
+  prgn: 'Purple-Green',
+  puor: 'Purple-Orange',
+  rdbu: 'Red-Blue',
+  rdgy: 'Red-Grey',
+  rdylbu: 'Red-Yellow-Blue',
+  rdylgn: 'Red-Yellow-Green'
 };
 
 // Color scales available in the Active Layers color-scale picker. Keyed by the
 // name stored on RasterLayer.colormap; add an entry here (and to COLORMAPS in
 // geoTiffProcessor.ts) when a new scale is implemented.
-export const AVAILABLE_COLORMAPS: { id: string; label: string }[] = Object.keys(COLORMAPS).map((id) => ({
+export const AVAILABLE_COLORMAPS: { id: string; label: string; diverging: boolean }[] = Object.keys(COLORMAPS).map((id) => ({
   id,
+  diverging: DIVERGING_COLORMAP_IDS.has(id),
   label:
     COLORMAP_LABEL_OVERRIDES[id] ??
     id

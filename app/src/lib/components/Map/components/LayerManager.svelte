@@ -987,7 +987,12 @@
 			class="menu z-[9999] flex-nowrap overflow-y-auto rounded-md border border-base-300 bg-white/95 p-1 shadow-lg"
 			style="position: fixed; top: {colorScalePos.top}px; left: {colorScalePos.left}px; width: {colorScalePos.width}px; max-height: {colorScalePos.maxHeight}px;"
 		>
-			{#each AVAILABLE_COLORMAPS as cm}
+			{#each AVAILABLE_COLORMAPS as cm, i}
+				{#if cm.diverging && !AVAILABLE_COLORMAPS[i - 1]?.diverging}
+					<li class="menu-title mt-1 border-t border-base-300 px-1.5 pb-0.5 pt-1.5 text-[10px] uppercase tracking-wide">
+						Diverging
+					</li>
+				{/if}
 				<li>
 					<button
 						class="flex items-center gap-1.5 rounded px-1.5 py-1 {((openLayer?.colormap ?? DEFAULT_COLORMAP) === cm.id) ? 'bg-primary/10 font-medium' : ''}"

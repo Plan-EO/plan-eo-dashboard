@@ -113,9 +113,8 @@ function hexToRgb(hex: string): number[] {
 /**
  * ColorBrewer's sequential + single-hue schemes (the PI's preferred source,
  * matching the ramp options he's used to from ArcGIS). Using the 9-class
- * variant of each for the smoothest gradient. Diverging/qualitative schemes
- * are excluded -- they're designed for different kinds of data (data with a
- * meaningful midpoint, or categorical data), not a continuous prevalence scale.
+ * variant of each for the smoothest gradient. Qualitative schemes are excluded
+ * -- they're for categorical data, not a continuous scale.
  * https://colorbrewer2.org
  */
 const COLORBREWER_SEQUENTIAL_SCHEMES = [
@@ -123,12 +122,28 @@ const COLORBREWER_SEQUENTIAL_SCHEMES = [
   ...colorbrewer.schemeGroups.singlehue
 ];
 
-const COLORBREWER_COLORMAPS: Record<string, number[][]> = Object.fromEntries(
-  COLORBREWER_SEQUENTIAL_SCHEMES.map((name) => [
-    name.toLowerCase(),
-    (colorbrewer as Record<string, Record<number, string[]>>)[name][9].map(hexToRgb)
-  ])
-);
+/**
+ * ColorBrewer's diverging schemes, added at the PI's request; shown under their
+ * own "Diverging" heading in the picker. Their neutral middle color lands on
+ * the middle of the raster's rescale range, which isn't a meaningful threshold
+ * for prevalence data. Using the 11-class variant (the most these offer).
+ */
+const COLORBREWER_DIVERGING_SCHEMES = colorbrewer.schemeGroups.diverging;
+
+function colorbrewerColormaps(schemes: string[], classes: number): Record<string, number[][]> {
+  return Object.fromEntries(
+    schemes.map((name) => [
+      name.toLowerCase(),
+      (colorbrewer as Record<string, Record<number, string[]>>)[name][classes].map(hexToRgb)
+    ])
+  );
+}
+
+const COLORBREWER_COLORMAPS = colorbrewerColormaps(COLORBREWER_SEQUENTIAL_SCHEMES, 9);
+const COLORBREWER_DIVERGING_COLORMAPS = colorbrewerColormaps(COLORBREWER_DIVERGING_SCHEMES, 11);
+
+/** Colormap ids that are diverging scales (grouped separately in the picker). */
+export const DIVERGING_COLORMAP_IDS = new Set(Object.keys(COLORBREWER_DIVERGING_COLORMAPS));
 
 /**
  * Registry of available colormaps, keyed by the name stored on RasterLayer.colormap.
@@ -140,7 +155,8 @@ export const COLORMAPS: Record<string, number[][]> = {
   plasma: PLASMA_COLORMAP,
   magma: MAGMA_COLORMAP,
   ...COLORBREWER_COLORMAPS,
-  paper: PAPER_COLORMAP
+  paper: PAPER_COLORMAP,
+  ...COLORBREWER_DIVERGING_COLORMAPS
 };
 
 export const DEFAULT_COLORMAP = 'paper';
