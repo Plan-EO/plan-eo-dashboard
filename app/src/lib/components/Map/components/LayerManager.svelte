@@ -48,6 +48,7 @@
 	let pathogenConfigExpanded = false;
 	let riskFactorsExpanded = false;
 	let rfOpenSubcategory = ''; // which sub-category is vertically expanded
+	let rfOpenGroup = ''; // which third-level group (e.g. "Floor type") is expanded within it
 	let activeLayersExpanded = true;
 	let expandedLayerDetails = new Set<string>();
 
@@ -86,22 +87,32 @@
 		}
 	}
 
-	// Risk Factors sub-category definitions — built dynamically from loaded raster config
-	function buildRFSubcategories(layers: Map<string, RasterLayer>): Array<{id: string; label: string; layers: {storeName: string; display: string; description?: string}[]}> {
+	// Risk Factors sub-category definitions — built dynamically from loaded raster config.
+	// panelHeading = sub-category, panelSubheading = item. Layers with a panelSubheading2
+	// are a third level: they're listed under their panelSubheading as a group label
+	// (e.g. Floor type -> Natural / Rudimentary / Finished).
+	type RFLayerEntry = { storeName: string; display: string; group?: string; description?: string };
+	function buildRFSubcategories(layers: Map<string, RasterLayer>): Array<{id: string; label: string; layers: RFLayerEntry[]}> {
 		const ordered: string[] = [];
-		const grouped = new Map<string, {id: string; label: string; layers: {storeName: string; display: string; description?: string}[]}>();
+		const grouped = new Map<string, {id: string; label: string; layers: RFLayerEntry[]}>();
 		for (const layer of layers.values()) {
 			if (layer.layerMetadata?.type !== 'Risk Factor') continue;
 			if (layer.sourceUrl.endsWith('_SE.tif')) continue;
 			const ph = layer.layerMetadata?.panelHeading;
 			const ps = layer.layerMetadata?.panelSubheading;
+			const ps2 = layer.layerMetadata?.panelSubheading2;
 			if (!ph || !ps) continue;
 			if (!grouped.has(ph)) {
 				const id = ph.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '');
 				grouped.set(ph, { id, label: ph, layers: [] });
 				ordered.push(ph);
 			}
-			grouped.get(ph)!.layers.push({ storeName: layer.name, display: ps, description: layer.layerMetadata?.layerDescription });
+			grouped.get(ph)!.layers.push({
+				storeName: layer.name,
+				display: ps2 ?? ps,
+				group: ps2 ? ps : undefined,
+				description: layer.layerMetadata?.layerDescription
+			});
 		}
 		return ordered.map((ph) => grouped.get(ph)!);
 	}
@@ -119,7 +130,9 @@
 	function findLayerDef(layerName: string): { display: string; subtitle: string } | undefined {
 		for (const sub of rfSubcategories) {
 			const found = sub.layers.find((l) => l.storeName === layerName);
-			if (found) return { display: found.display, subtitle: sub.label };
+			if (found) {
+				return { display: found.group ? `${found.group}: ${found.display}` : found.display, subtitle: sub.label };
+			}
 		}
 		return undefined;
 	}
@@ -299,6 +312,7 @@
 		if (pathogensExpanded) {
 			riskFactorsExpanded = false;
 			rfOpenSubcategory = '';
+			rfOpenGroup = '';
 		}
 		// Only abandon the pathogen selection if it was never committed to the
 		// map (no "+" click yet) — a layer the user already added should
@@ -315,11 +329,18 @@
 			if (activePathogen && !layerAdded) clearActivePathogen();
 		} else {
 			rfOpenSubcategory = '';
+			rfOpenGroup = '';
 		}
+	}
+
+	// One third-level group open at a time, like the sub-categories above it.
+	function toggleRFGroup(group: string) {
+		rfOpenGroup = rfOpenGroup === group ? '' : group;
 	}
 
 	function toggleRFSubcategory(id: string) {
 		rfOpenSubcategory = rfOpenSubcategory === id ? '' : id;
+		rfOpenGroup = '';
 	}
 
 	function isRFLayerAdded(storeName: string): boolean {
@@ -681,7 +702,7 @@
 													onclick={() => updateRasterLayerColormap(layer.id, { reversed: !rLayer?.colormapReversed })}
 												>
 													<svg xmlns="http://www.w3.org/2000/svg" class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-														<path stroke-linecap="round" stroke-linejoin="round" d="M7 16l-4-4m0 0l4-4m-4 4h18m-4 8l4-4m0 0l-4-4" />
+														<path stroke-linecap="round" stroke-linejoin="round" d="M3 7.5 7.5 3m0 0L12 7.5M7.5 3v13.5m13.5 0L16.5 21m0 0L12 16.5m4.5 4.5V7.5" />
 													</svg>
 												</button>
 											</div>
@@ -812,9 +833,31 @@
 					<!-- Layer list (expands downward) -->
 					{#if isOpen && sub.layers.length > 0}
 						<div class="border-warning/20 bg-warning/5 divide-white/40 divide-y border-t">
-							{#each sub.layers as layer}
+							{#each sub.layers as layer, i}
 								{@const added = isRFLayerAdded(layer.storeName)}
-								<div class="flex items-center justify-between gap-1.5 py-1 pl-6 pr-2">
+								{#if layer.group && layer.group !== sub.layers[i - 1]?.group}
+									{@const groupOpen = rfOpenGroup === layer.group}
+									<button
+										class="flex w-full items-center justify-between py-1.5 pl-6 pr-2 text-left text-[10px] font-semibold uppercase tracking-wide transition-colors {groupOpen
+											? 'text-warning'
+											: 'text-base-content/70 hover:bg-white/60'}"
+										onclick={() => toggleRFGroup(layer.group ?? '')}
+									>
+										<span class="flex items-center gap-2">
+											<span class="inline-block h-1.5 w-1.5 flex-shrink-0 rounded-full border-2 {groupOpen ? 'border-warning bg-warning' : 'border-base-300 bg-transparent'}"></span>
+											{layer.group}
+										</span>
+										<svg
+											xmlns="http://www.w3.org/2000/svg"
+											class="h-3 w-3 flex-shrink-0 transition-transform {groupOpen ? 'rotate-180' : ''}"
+											fill="none" viewBox="0 0 24 24" stroke="currentColor"
+										>
+											<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
+										</svg>
+									</button>
+								{/if}
+								{#if !layer.group || rfOpenGroup === layer.group}
+								<div class="flex items-center justify-between gap-1.5 py-1 pr-2 {layer.group ? 'pl-9' : 'pl-6'}">
 									<div class="flex flex-col">
 										<span class="text-base-content text-xs font-medium">{layer.display}</span>
 										{#if layer.description}<span class="text-base-content/50 text-[10px] italic">{layer.description}</span>{/if}
@@ -833,6 +876,7 @@
 										</svg>
 									</button>
 								</div>
+								{/if}
 							{/each}
 						</div>
 					{/if}
@@ -987,7 +1031,12 @@
 			class="menu z-[9999] flex-nowrap overflow-y-auto rounded-md border border-base-300 bg-white/95 p-1 shadow-lg"
 			style="position: fixed; top: {colorScalePos.top}px; left: {colorScalePos.left}px; width: {colorScalePos.width}px; max-height: {colorScalePos.maxHeight}px;"
 		>
-			{#each AVAILABLE_COLORMAPS as cm}
+			{#each AVAILABLE_COLORMAPS as cm, i}
+				{#if cm.diverging && !AVAILABLE_COLORMAPS[i - 1]?.diverging}
+					<li class="menu-title mt-1 border-t border-base-300 px-1.5 pb-0.5 pt-1.5 text-[10px] uppercase tracking-wide">
+						Diverging
+					</li>
+				{/if}
 				<li>
 					<button
 						class="flex items-center gap-1.5 rounded px-1.5 py-1 {((openLayer?.colormap ?? DEFAULT_COLORMAP) === cm.id) ? 'bg-primary/10 font-medium' : ''}"

@@ -1,12 +1,6 @@
 import { derived, get, writable } from 'svelte/store';
 import type { FilterToRasterMapping } from '$lib/types';
-import {
-  selectedPathogens,
-  selectedAgeGroups,
-  selectedSyndromes,
-  ageGroupValToLab,
-  syndromeValToLab
-} from '$lib/stores/filter.store';
+import { selectedPathogens, selectedAgeGroups, selectedSyndromes } from '$lib/stores/filter.store';
 import {
   rasterLayers,
   updateRasterLayerVisibility,
@@ -26,16 +20,20 @@ export async function loadFilterRasterMappings(): Promise<void> {
   const mappings: FilterToRasterMapping[] = [];
 
   for (const layer of config.layers) {
-    // Only pathogen layers have filter mappings
-    if (layer.type !== 'Pathogen' || !layer.pathogen || !layer.ageGroup || !layer.syndrome) continue;
-
-    const layerId = getLayerId(layer.path);
+    // Only pathogen layers have filter mappings. They match on the point data's
+    // AGE_VAL / SYNDROME_VAL codes rather than labels, so a label rename (e.g.
+    // "Community detected" -> "Self-limiting") can't silently unmatch a raster.
+    if (layer.type !== 'Pathogen' || !layer.pathogen) continue;
+    if (!layer.ageGroupVal || !layer.syndromeVal) {
+      console.warn(`Raster layer ${layer.path} has no ageGroupVal/syndromeVal; it won't match any filter selection.`);
+      continue;
+    }
 
     mappings.push({
       pathogen: layer.pathogen,
-      ageGroup: layer.ageGroup,
-      syndrome: layer.syndrome,
-      layerId
+      ageGroupVal: layer.ageGroupVal,
+      syndromeVal: layer.syndromeVal,
+      layerId: getLayerId(layer.path)
     });
   }
 
@@ -44,8 +42,8 @@ export async function loadFilterRasterMappings(): Promise<void> {
 
 // Derived store that calculates which raster layers should be visible based on filter selections
 export const autoVisibleRasterLayers = derived(
-  [selectedPathogens, selectedAgeGroups, selectedSyndromes, rasterLayers, ageGroupValToLab, syndromeValToLab, filterToRasterMappings],
-  ([$selectedPathogens, $selectedAgeGroups, $selectedSyndromes, $rasterLayers, $ageGroupValToLab, $syndromeValToLab, $filterToRasterMappings]) => {
+  [selectedPathogens, selectedAgeGroups, selectedSyndromes, filterToRasterMappings],
+  ([$selectedPathogens, $selectedAgeGroups, $selectedSyndromes, $filterToRasterMappings]) => {
     // If no filters are selected, no layers should be auto-shown
     if ($selectedPathogens.size === 0 && $selectedAgeGroups.size === 0 && $selectedSyndromes.size === 0) {
       return new Set<string>();
@@ -53,28 +51,13 @@ export const autoVisibleRasterLayers = derived(
 
     const matchingLayerIds = new Set<string>();
 
-    const selectedAgeGroupLabs = new Set<string>();
-    $selectedAgeGroups.forEach(val => {
-      const lab = $ageGroupValToLab.get(val);
-      if (lab) {
-        selectedAgeGroupLabs.add(lab.replace('^^', ''));
-      }
-    });
-
-    const selectedSyndromeLabs = new Set<string>();
-    $selectedSyndromes.forEach(val => {
-      const lab = $syndromeValToLab.get(val);
-      if (lab) {
-        selectedSyndromeLabs.add(lab.replace('^^', ''));
-      }
-    });
-
+    // Selected age groups / syndromes are already stored as their codes.
     $filterToRasterMappings.forEach(mapping => {
-      const pathogenMatch = $selectedPathogens.has(mapping.pathogen);
-      const ageGroupMatch = selectedAgeGroupLabs.has(mapping.ageGroup);
-      const syndromeMatch = selectedSyndromeLabs.has(mapping.syndrome);
-
-      if (pathogenMatch && ageGroupMatch && syndromeMatch) {
+      if (
+        $selectedPathogens.has(mapping.pathogen) &&
+        $selectedAgeGroups.has(mapping.ageGroupVal) &&
+        $selectedSyndromes.has(mapping.syndromeVal)
+      ) {
         matchingLayerIds.add(mapping.layerId);
       }
     });
