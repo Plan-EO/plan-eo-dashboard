@@ -121,4 +121,19 @@ describe('raster config loading (RC storage unavailable -> R2 fallback)', () => 
 		);
 		expect(outpatient).toBeDefined();
 	});
+
+	test('each pathogen/age/syndrome combination maps to exactly one (prevalence) raster', async () => {
+		// Regression: _SE rasters share their _Pr raster's codes, so both used to match and
+		// selecting a combination added two layers (prevalence + standard error).
+		await loadFilterRasterMappings();
+
+		const mappings = get(filterToRasterMappings);
+		const perCombo = new Map<string, number>();
+		for (const m of mappings) {
+			const key = `${m.pathogen}|${m.ageGroupVal}|${m.syndromeVal}`;
+			perCombo.set(key, (perCombo.get(key) ?? 0) + 1);
+		}
+		expect([...perCombo.values()].every((n) => n === 1)).toBe(true);
+		expect(mappings.some((m) => m.layerId.includes('_SE-tif'))).toBe(false);
+	});
 });
