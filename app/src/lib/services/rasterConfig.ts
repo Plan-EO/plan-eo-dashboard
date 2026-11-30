@@ -7,8 +7,10 @@ export interface RasterLayerConfig {
   type: 'Pathogen' | 'Risk Factor';
   // Pathogen-specific fields (used for filter mapping)
   pathogen?: string;
-  ageGroup?: string;
-  syndrome?: string;
+  ageGroupVal?: string; // point-data AGE_VAL code; used to match filter selections
+  syndromeVal?: string; // point-data SYNDROME_VAL code; used to match filter selections
+  ageGroup?: string; // display label
+  syndrome?: string; // display label
   // Risk factor categorization
   category?: 'Housing' | 'Animal Intervention' | string;
   // Metadata fields
@@ -22,6 +24,7 @@ export interface RasterLayerConfig {
   popupSubheading?: string;
   panelHeading?: string;
   panelSubheading?: string;
+  panelSubheading2?: string;
   layerDescription?: string;
   footnoteDetail?: string;
   layerManagerCategory?: string;
@@ -109,6 +112,7 @@ export function configToMetadata(config: RasterLayerConfig): RasterLayerMetadata
     popupSubheading: config.popupSubheading,
     panelHeading: config.panelHeading,
     panelSubheading: config.panelSubheading,
+    panelSubheading2: config.panelSubheading2,
     layerDescription: config.layerDescription,
     footnoteDetail: config.footnoteDetail,
     layerManagerCategory: config.layerManagerCategory

@@ -91,6 +91,7 @@ export interface RasterLayerMetadata {
   popupSubheading?: string;
   panelHeading?: string;
   panelSubheading?: string;
+  panelSubheading2?: string;
   layerDescription?: string;
   footnoteDetail?: string;
   layerManagerCategory?: string;
@@ -121,7 +122,7 @@ export interface RasterLayer {
 // Mapping types for filter to raster layer connections
 export interface FilterToRasterMapping {
   pathogen: string;
-  ageGroup: string;
-  syndrome: string;
+  ageGroupVal: string; // AGE_VAL code from the point data, e.g. '02_Age_0011'
+  syndromeVal: string; // SYNDROME_VAL code from the point data, e.g. '03_Synd_Mild'
   layerId: string;
 }
