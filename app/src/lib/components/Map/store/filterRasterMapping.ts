@@ -24,6 +24,10 @@ export async function loadFilterRasterMappings(): Promise<void> {
     // AGE_VAL / SYNDROME_VAL codes rather than labels, so a label rename (e.g.
     // "Community detected" -> "Self-limiting") can't silently unmatch a raster.
     if (layer.type !== 'Pathogen' || !layer.pathogen) continue;
+    // Standard-error rasters share their prevalence raster's codes but aren't shown on
+    // their own (the raster popup finds them by swapping _Pr for _SE), same as in the
+    // Risk Factors menu.
+    if (layer.path.endsWith('_SE.tif')) continue;
     if (!layer.ageGroupVal || !layer.syndromeVal) {
       console.warn(`Raster layer ${layer.path} has no ageGroupVal/syndromeVal; it won't match any filter selection.`);
       continue;
