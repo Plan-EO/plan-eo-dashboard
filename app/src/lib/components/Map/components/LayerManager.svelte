@@ -307,7 +307,7 @@
 					type: 'raster' as const,
 					displayName: layerDef?.display || layer.name,
 					subtitle: layerDef?.subtitle || 'Raster Layer',
-					onRemove: () => removeRFLayer(layer.name)
+					onRemove: () => removeRasterEntry(layerId, layer.name)
 				} satisfies ActiveLayer;
 			})
 	] as ActiveLayer[];
@@ -492,7 +492,21 @@
 		rasterVisualizationEnabled.set(false);
 		$autoVisibleRasterLayers.forEach((layerId) => {
 			updateRasterLayerVisibility(layerId, false);
+			updateRasterLayerIsActive(layerId, false);
 		});
+	}
+
+	// × on a raster entry in Active Layers. The pathogen's own raster also turns off the
+	// config panel's Raster toggle (so its +/- resets), like the data-points ×.
+	function removeRasterEntry(layerId: string, storeName: string) {
+		if ($autoVisibleRasterLayers.has(layerId)) {
+			rasterToggled = false;
+			hideRasterLayers();
+			if (!dataPointsToggled) layerAdded = false;
+			clearSelectionIfDone();
+		} else {
+			removeRFLayer(storeName);
+		}
 	}
 
 	function toggleDataPoints() {
@@ -526,15 +540,25 @@
 		}
 	}
 
+	// After a × in Active Layers: if nothing from the pathogen selection is left on the
+	// map and the Pathogens panel is closed, the user is done with it, so reset the
+	// selections. With the panel open they're kept, e.g. to swap points for the raster.
+	function clearSelectionIfDone() {
+		if (!dataPointsToggled && !rasterToggled && !pathogensExpanded && activePathogen) {
+			clearActivePathogen();
+		}
+	}
+
+	// × on the data-points entry in Active Layers: removes only the points. The
+	// pathogen's raster, if added, stays on the map and in the list.
 	function removeLayer() {
-		layerAdded = false;
 		dataPointsToggled = false;
-		rasterToggled = false;
-		hideRasterLayers();
+		if (!rasterToggled) layerAdded = false;
 		dataPointsVisibleStore.set(false);
 		applyDataPointsVisibility($mapInstance, false);
 		expandedLayerDetails.delete('pathogen-layer');
 		expandedLayerDetails = expandedLayerDetails;
+		clearSelectionIfDone();
 	}
 
 	function toggleActiveLayers() {
