@@ -11,6 +11,16 @@ export default defineConfig({
 		fs: {
 			// Allow serving files from one level up to the project root
 			allow: ['..']
+		},
+		// Dev only: serve rasters and raster-layers.json from production's RC storage,
+		// so local testing uses the same files as the live site. (Production serves
+		// /data/cogs/ itself; the live server doesn't send CORS headers, so the
+		// browser can't fetch it cross-origin directly.)
+		proxy: {
+			'/data/cogs': {
+				target: 'https://plan-eo-dashboard.prod-ext-k8s.rc.virginia.edu',
+				changeOrigin: true
+			}
 		}
 	},
 	plugins: [

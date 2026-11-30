@@ -35,9 +35,11 @@ export interface RasterConfig {
 // Used both as the default base URL and as the fallback when the primary source is unreachable.
 const R2_COGS_URL = 'https://pub-6e8836a7d8be4fd1adc1317bb416ad75.r2.dev/cogs/';
 
-// Primary source: Research Computing storage in production (VITE_RASTER_BASE_URL=/data/cogs/),
-// or R2 by default for local dev.
-const primaryRasterUrl = import.meta.env.VITE_RASTER_BASE_URL || R2_COGS_URL;
+// Primary source: Research Computing storage. Production sets VITE_RASTER_BASE_URL=/data/cogs/;
+// the dev server proxies /data/cogs/ to production (see vite.config.ts), so local dev reads the
+// same files as the live site. Anything else defaults to R2.
+const primaryRasterUrl =
+  import.meta.env.VITE_RASTER_BASE_URL || (import.meta.env.DEV ? '/data/cogs/' : R2_COGS_URL);
 
 let cachedConfig: RasterConfig | null = null;
 
