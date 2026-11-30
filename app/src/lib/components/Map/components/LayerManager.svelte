@@ -57,7 +57,14 @@
 	// panel clips overflow and uses backdrop-blur, which would otherwise
 	// clip or trap an absolutely-positioned dropdown-content list.
 	let colorScaleOpenFor: string | null = null;
-	let colorScalePos = { top: 0, left: 0, width: 0, maxHeight: 420 };
+	// Exactly one of top/bottom is set: the menu opens below its trigger, or above it
+	// when there's not enough room below.
+	let colorScalePos: { top?: number; bottom?: number; left: number; width: number; maxHeight: number } = {
+		top: 0,
+		left: 0,
+		width: 0,
+		maxHeight: 420
+	};
 	let colorScaleMenuEl: HTMLUListElement | null = null;
 
 	function toggleColorScaleDropdown(layerId: string, e: MouseEvent) {
@@ -67,19 +74,53 @@
 			return;
 		}
 		const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-		// Cap the menu's height to whatever room is actually left below the
-		// trigger -- it's position:fixed, so content that extends past the
-		// viewport edge can't be reached by scrolling the page, only by
-		// scrolling inside the menu itself (which needs a correct max-height).
-		const spaceBelow = window.innerHeight - rect.bottom - 12;
+		// Cap the menu's height to the room actually available -- it's position:fixed,
+		// so anything past the viewport edge can't be reached by scrolling the page,
+		// only by scrolling inside the menu (which needs a max-height that truly fits).
+		// Open downward if there's reasonable room below (or more than above);
+		// otherwise open upward. Never taller than the space on the chosen side.
+		const gap = 4;
+		const margin = 16;
+		const spaceBelow = window.innerHeight - rect.bottom - gap - margin;
+		const spaceAbove = rect.top - gap - margin;
+		const openDown = spaceBelow >= 200 || spaceBelow >= spaceAbove;
 		colorScalePos = {
-			top: rect.bottom + 4,
+			...(openDown ? { top: rect.bottom + gap } : { bottom: window.innerHeight - rect.top + gap }),
 			left: rect.left,
 			width: rect.width,
-			maxHeight: Math.max(150, Math.min(420, spaceBelow))
+			maxHeight: Math.max(0, Math.min(420, openDown ? spaceBelow : spaceAbove))
 		};
 		colorScaleOpenFor = layerId;
 	}
+
+	// Svelte action: cap an element's height to the space left between its top and the
+	// bottom of the viewport, so its content can scroll instead of being cut off. Same
+	// idea as the color-scale menu's max-height. Re-measures on window resize and when
+	// `watch` (the surrounding panel column) changes size, e.g. the Layer Manager panel
+	// above collapsing/expanding or layer details opening/closing.
+	function fitToViewport(node: HTMLElement, watch?: HTMLElement | null) {
+		const update = () => {
+			const top = node.getBoundingClientRect().top;
+			node.style.maxHeight = `${Math.max(120, window.innerHeight - top - 16)}px`;
+		};
+		const observer = new ResizeObserver(update);
+		observer.observe(watch ?? node);
+		window.addEventListener('resize', update);
+		update();
+		return {
+			// `watch` can still be unset on first render (bind:this resolves later)
+			update(newWatch?: HTMLElement | null) {
+				observer.disconnect();
+				observer.observe(newWatch ?? node);
+				update();
+			},
+			destroy() {
+				observer.disconnect();
+				window.removeEventListener('resize', update);
+			}
+		};
+	}
+	let leftColumnEl: HTMLDivElement | null = null;
 
 	function handleColorScaleDocumentClick(e: MouseEvent) {
 		if (colorScaleOpenFor && colorScaleMenuEl && !colorScaleMenuEl.contains(e.target as Node)) {
@@ -526,7 +567,7 @@
 <div class="flex flex-row items-start gap-2">
 
 	<!-- ── Left column: Main Panel stacked above Active Layers Panel ── -->
-	<div class="flex flex-col gap-2">
+	<div class="flex flex-col gap-2" bind:this={leftColumnEl}>
 
 	<!-- ── Main Panel (leftmost, always visible) ── -->
 	<div class="{panelBase} w-48">
@@ -628,7 +669,14 @@
 		</div>
 
 		{#if activeLayersExpanded}
-			<div transition:slide={{ duration: 180 }} class="p-2 space-y-1">
+			<!-- Scrolls within the space left in the viewport (see fitToViewport); closes the
+			     fixed-position color-scale menu on scroll so it doesn't detach from its trigger. -->
+			<div
+				transition:slide={{ duration: 180 }}
+				class="p-2 space-y-1 overflow-y-auto"
+				use:fitToViewport={leftColumnEl}
+				onscroll={() => (colorScaleOpenFor = null)}
+			>
 				{#if activeLayers.length === 0}
 					<p class="px-3 py-3 text-center text-xs text-base-content/40 italic">No active layers yet</p>
 				{:else}
@@ -1029,7 +1077,7 @@
 		<ul
 			bind:this={colorScaleMenuEl}
 			class="menu z-[9999] flex-nowrap overflow-y-auto rounded-md border border-base-300 bg-white/95 p-1 shadow-lg"
-			style="position: fixed; top: {colorScalePos.top}px; left: {colorScalePos.left}px; width: {colorScalePos.width}px; max-height: {colorScalePos.maxHeight}px;"
+			style="position: fixed; {colorScalePos.top !== undefined ? `top: ${colorScalePos.top}px;` : `bottom: ${colorScalePos.bottom}px;`} left: {colorScalePos.left}px; width: {colorScalePos.width}px; max-height: {colorScalePos.maxHeight}px;"
 		>
 			{#each AVAILABLE_COLORMAPS as cm, i}
 				{#if cm.diverging && !AVAILABLE_COLORMAPS[i - 1]?.diverging}
