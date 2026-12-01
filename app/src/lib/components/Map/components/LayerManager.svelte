@@ -132,7 +132,18 @@
 	// panelHeading = sub-category, panelSubheading = item. Layers with a panelSubheading2
 	// are a third level: they're listed under their panelSubheading as a group label
 	// (e.g. Floor type -> Natural / Rudimentary / Finished).
-	type RFLayerEntry = { storeName: string; display: string; group?: string; description?: string };
+	type RFLayerEntry = {
+		storeName: string;
+		display: string;
+		group?: string;
+		description?: string;
+		// Position among the sub-category's direct children (its group headers and any
+		// ungrouped items), and within the layer's group -- where guide lines start/stop.
+		topFirst?: boolean;
+		topLast?: boolean;
+		groupFirst?: boolean;
+		groupLast?: boolean;
+	};
 	function buildRFSubcategories(layers: Map<string, RasterLayer>): Array<{id: string; label: string; layers: RFLayerEntry[]}> {
 		const ordered: string[] = [];
 		const grouped = new Map<string, {id: string; label: string; layers: RFLayerEntry[]}>();
@@ -155,9 +166,47 @@
 				description: layer.layerMetadata?.layerDescription
 			});
 		}
-		return ordered.map((ph) => grouped.get(ph)!);
+		const subs = ordered.map((ph) => grouped.get(ph)!);
+		for (const sub of subs) {
+			const L = sub.layers;
+			// A direct child is an ungrouped item or the first layer of a group (its header row)
+			const top = L.map((l, i) => (!l.group || l.group !== L[i - 1]?.group ? i : -1)).filter((i) => i >= 0);
+			top.forEach((i, k) => {
+				L[i].topFirst = k === 0;
+				L[i].topLast = k === top.length - 1;
+			});
+			L.forEach((l, i) => {
+				if (!l.group) return;
+				l.groupFirst = l.group !== L[i - 1]?.group;
+				l.groupLast = l.group !== L[i + 1]?.group;
+			});
+		}
+		return subs;
 	}
 	$: rfSubcategories = buildRFSubcategories($rasterLayers);
+
+	// Guide lines in the Risk Factors panel ("focus" style): lines run from the deepest
+	// open level to its children -- from an open sub-category's circle to its groups
+	// (or items), or, once a group is open, from that group to its items only.
+	// GUIDE_TICK = length of each horizontal branch; GUIDE_GAP = space between a branch
+	// and the row's text. Indentation is derived from them, so it doesn't change when
+	// the lines move.
+	const GUIDE_TICK = 8;
+	const GUIDE_GAP = 4;
+	const GUIDE_X1 = 16 + 7 / 2; // centre of the sub-category circle (pl-4 + half of its 7px)
+	const GUIDE_CHILD_PAD = GUIDE_X1 + GUIDE_TICK + GUIDE_GAP; // indent of groups / ungrouped items
+	const GUIDE_X2 = GUIDE_CHILD_PAD + 3; // group-level line, just in from the group label
+	const GUIDE_ITEM_PAD = GUIDE_X2 + GUIDE_TICK + GUIDE_GAP; // indent of a group's items
+	// How far the first segment reaches up to meet its parent: from below the
+	// sub-category circle, or from just under the group label.
+	const GUIDE_LEAD_SUB = 11;
+	const GUIDE_LEAD_GROUP = 6;
+	function guideStyles(x: number, first: boolean | undefined, last: boolean | undefined, lead: number) {
+		return {
+			vertical: `left: ${x - 0.5}px; top: ${first ? -lead : 0}px; bottom: ${last ? '50%' : '0'};`,
+			tick: `left: ${x - 0.5}px; top: 50%; width: ${GUIDE_TICK}px;`
+		};
+	}
 
 	// Derive section titles from layer metadata so the Excel Layer_Manager column controls them
 	$: pathogenSectionTitle = Array.from($rasterLayers.values())
@@ -620,7 +669,7 @@
 				<!-- Pathogens category -->
 				<button
 					class="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs transition-colors {pathogensExpanded
-						? 'bg-warning/10 text-warning font-medium'
+						? 'bg-warning/10 text-amber-800 font-medium'
 						: 'hover:bg-white/60 text-base-content'}"
 					onclick={togglePathogens}
 				>
@@ -639,7 +688,7 @@
 				<!-- Risk Factors / Interventions -->
 				<button
 					class="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs transition-colors {riskFactorsExpanded
-						? 'bg-warning/10 text-warning font-medium'
+						? 'bg-warning/10 text-amber-800 font-medium'
 						: 'hover:bg-white/60 text-base-content'}"
 					onclick={toggleRiskFactors}
 				>
@@ -821,23 +870,23 @@
 					{@const { level } = parseIndentationPrefix(pathogen)}
 					<button
 						class="flex w-full items-center justify-between py-1 text-left text-xs transition-colors {isActive
-							? 'bg-warning/10 text-warning font-medium'
+							? 'bg-warning/10 text-amber-800 font-medium'
 							: 'hover:bg-white/60 text-base-content'}"
 						style="padding-left: {8 + level * 16}px; padding-right: 8px;"
 						onclick={() => activatePathogen(pathogen)}
 					>
 						<span class="flex items-start gap-2">
 							<span
-								class="mt-1 inline-block h-2 w-2 flex-shrink-0 rounded-full border-2 {isActive
+								class="mt-1 inline-block h-[7px] w-[7px] flex-shrink-0 rounded-full border-2 {isActive
 									? 'border-warning bg-warning'
-									: 'border-base-300 bg-transparent'}"
+									: 'border-gray-500 bg-transparent'}"
 							></span>
 							<span class="leading-snug">{@html formatPathogenDisplay(pathogen)}</span>
 						</span>
 						<span class="flex items-center gap-1">
 							<span class="text-base-content/40 text-xs">{count}</span>
 							{#if isActive}
-								<svg xmlns="http://www.w3.org/2000/svg" class="text-warning h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+								<svg xmlns="http://www.w3.org/2000/svg" class="text-amber-800 h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
 									<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M9 5l7 7-7 7" />
 								</svg>
 							{/if}
@@ -885,12 +934,12 @@
 					<!-- Sub-category header -->
 					<button
 						class="flex w-full items-center justify-between pl-4 pr-2 py-1.5 text-left text-xs font-medium transition-colors {isOpen
-							? 'bg-warning/10 text-warning'
+							? 'bg-warning/10 text-amber-800'
 							: 'hover:bg-white/60 text-base-content'}"
 						onclick={() => toggleRFSubcategory(sub.id)}
 					>
 						<span class="flex items-center gap-2">
-							<span class="inline-block h-2 w-2 flex-shrink-0 rounded-full border-2 {isOpen ? 'border-warning bg-warning' : 'border-base-300 bg-transparent'}"></span>
+							<span class="inline-block h-[7px] w-[7px] flex-shrink-0 rounded-full border-2 {isOpen ? 'border-warning bg-warning' : 'border-gray-500 bg-transparent'}"></span>
 							{sub.label}
 						</span>
 						<svg
@@ -909,16 +958,19 @@
 								{@const added = isRFLayerAdded(layer.storeName)}
 								{#if layer.group && layer.group !== sub.layers[i - 1]?.group}
 									{@const groupOpen = rfOpenGroup === layer.group}
+									{@const g = guideStyles(GUIDE_X1, layer.topFirst, layer.topLast, GUIDE_LEAD_SUB)}
 									<button
-										class="flex w-full items-center justify-between py-1.5 pl-6 pr-2 text-left text-[10px] font-semibold uppercase tracking-wide transition-colors {groupOpen
-											? 'text-warning'
+										class="relative flex w-full items-center justify-between py-1.5 pr-2 text-left text-[10px] font-semibold uppercase tracking-wide transition-colors {groupOpen
+											? 'text-amber-800'
 											: 'text-base-content/70 hover:bg-white/60'}"
+										style="padding-left: {GUIDE_CHILD_PAD}px"
 										onclick={() => toggleRFGroup(layer.group ?? '')}
 									>
-										<span class="flex items-center gap-2">
-											<span class="inline-block h-1.5 w-1.5 flex-shrink-0 rounded-full border-2 {groupOpen ? 'border-warning bg-warning' : 'border-base-300 bg-transparent'}"></span>
-											{layer.group}
-										</span>
+										{#if !rfOpenGroup}
+											<span aria-hidden="true" class="pointer-events-none absolute border-l border-gray-400" style={g.vertical}></span>
+											<span aria-hidden="true" class="pointer-events-none absolute border-t border-gray-400" style={g.tick}></span>
+										{/if}
+										<span>{layer.group}</span>
 										<svg
 											xmlns="http://www.w3.org/2000/svg"
 											class="h-3 w-3 flex-shrink-0 transition-transform {groupOpen ? 'rotate-180' : ''}"
@@ -929,7 +981,17 @@
 									</button>
 								{/if}
 								{#if !layer.group || rfOpenGroup === layer.group}
-								<div class="flex items-center justify-between gap-1.5 py-1 pr-2 {layer.group ? 'pl-9' : 'pl-6'}">
+								{@const g = layer.group
+									? guideStyles(GUIDE_X2, layer.groupFirst, layer.groupLast, GUIDE_LEAD_GROUP)
+									: guideStyles(GUIDE_X1, layer.topFirst, layer.topLast, GUIDE_LEAD_SUB)}
+								<div
+									class="relative flex items-center justify-between gap-1.5 py-1 pr-2"
+									style="padding-left: {layer.group ? GUIDE_ITEM_PAD : GUIDE_CHILD_PAD}px"
+								>
+									{#if layer.group || !rfOpenGroup}
+										<span aria-hidden="true" class="pointer-events-none absolute border-l border-gray-400" style={g.vertical}></span>
+										<span aria-hidden="true" class="pointer-events-none absolute border-t border-gray-400" style={g.tick}></span>
+									{/if}
 									<div class="flex flex-col">
 										<span class="text-base-content text-xs font-medium">{layer.display}</span>
 										{#if layer.description}<span class="text-base-content/50 text-[10px] italic">{layer.description}</span>{/if}
