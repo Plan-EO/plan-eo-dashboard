@@ -29,7 +29,7 @@
 	import { processPathogenData } from './utils/csvDataProcessor';
 	import { isClickOnVisibleRaster } from './utils/rasterClickUtils';
 	import { preloadData, addHomeButton } from './utils/MapInitializer';
-	import { clearSpiderfy } from './utils/spiderfy';
+	import { clearSpiderfy, LEAVES_LAYER_ID } from './utils/spiderfy';
 	import {
 		getRasterValueAtCoordinate,
 		getRasterValueAtCoordinateFast,
@@ -37,7 +37,7 @@
 		isLatitudeInWebMercatorRange
 	} from './utils/rasterPixelQuery';
 	import { WEB_MERCATOR_MAX_LATITUDE } from './utils/geoTiffProcessor';
-	import { loadAndProcessGeoTIFF } from './utils/geoTiffProcessor';
+	import { readRasterValueAt } from './utils/geoTiffProcessor';
 
 	// Import modularized components
 	import MapCore from './components/MapCore.svelte';
@@ -75,12 +75,6 @@
 	// Debug overlay state
 	let showRasterDataOverlay = false; // Hide red pixels by default
 
-	// Simple cache for SE rasters to compute CIs without reloading each click
-	const seRasterCache = new Map<
-		string,
-		{ bounds: number[]; rasterData: Float32Array; width: number; height: number }
-	>();
-
 	// References to child components
 	let rasterLayerManager: RasterLayerManager;
 
@@ -88,6 +82,16 @@
 	let showPopover = false;
 	let popoverCoordinates: [number, number] | null = null;
 	let popoverProperties: any = null;
+
+	// Raster tab of a single study's popup: the raster popup's properties at the
+	// study's location, fetched after the popup opens. rasterTabRequest discards a
+	// result that arrives after the popup was closed or replaced.
+	let rasterTabProperties: any = null;
+	let rasterTabLoading = false;
+	let rasterTabRequest = 0;
+	// Final prevalence label (with CI) for an empty-map raster popup, which opens with
+	// the value alone; MapPopover applies it in place instead of rebuilding the popup.
+	let popoverCILabel: string | null = null;
 
 	// Multi-point popover state
 	let showMultiPointPopover = false;
@@ -278,9 +282,15 @@
 		showPopover = false;
 		popoverCoordinates = null;
 		popoverProperties = null;
+		resetRasterTab();
 
+		// Clicks on a dot, a cluster or a fanned-out (spiderfied) dot are handled by
+		// MapLayer's handlers via the pointclick event (handlePointClick); a dot's popup
+		// does its own raster lookup for its Raster tab. So skip the empty-map raster
+		// popup here, or it would compete with (or flash before) theirs.
+		const dotLayers = ['points-layer', 'clusters', LEAVES_LAYER_ID].filter((id) => map!.getLayer(id));
 		let features: maplibregl.MapGeoJSONFeature[] = [];
-		if (map.getLayer('points-layer')) {
+		if (dotLayers.length > 0) {
 			// Define a small bounding box around the click point to make selection more robust
 			const pointClickPixelBuffer = 5; // 5px buffer
 			const bbox: [maplibregl.PointLike, maplibregl.PointLike] = [
@@ -291,14 +301,11 @@
 				[event.detail.point.x + pointClickPixelBuffer, event.detail.point.y + pointClickPixelBuffer]
 			];
 			features = map.queryRenderedFeatures(bbox, {
-				layers: ['points-layer']
+				layers: dotLayers
 			});
 		}
 
 		if (features.length > 0) {
-			// A point feature was clicked, let MapLayer handle it via pointclick event
-			// This event is caught by handlePointClick in this component.
-			// No need to do anything further here, as handlePointClick will set popover details.
 			return;
 		}
 
@@ -326,6 +333,39 @@
 		}
 
 		const clickCoordinates: [number, number] = [event.detail.lngLat.lng, event.detail.lngLat.lat];
+		debugInfo.pixelCoords = event.detail.point;
+
+		// Open with the value as soon as it's read; the CI (from the _SE raster, slow on its
+		// first load) arrives separately and MapPopover updates the label in place.
+		const request = rasterTabRequest;
+		const rasterProps = await buildRasterPopupProps(clickCoordinates, {
+			showLoading: true,
+			onDeferredCI: (label) => {
+				if (request === rasterTabRequest) popoverCILabel = label;
+			}
+		});
+		if (request !== rasterTabRequest) return; // another click or a close happened meanwhile
+		if (rasterProps) {
+			popoverProperties = rasterProps;
+			popoverCoordinates = clickCoordinates;
+			showPopover = true;
+		}
+	}
+
+	// Builds the raster popup's properties for the top visible raster at `clickCoordinates`
+	// (value, 95% CI from the matching _SE raster, and the layer's metadata text), or
+	// returns null if no visible raster covers that spot or it has no data there (e.g.
+	// water). Used for empty-map clicks and for a study popup's Raster tab. `showLoading`
+	// turns on the global loading indicator once a raster is found (empty-map clicks only).
+	// `onDeferredCI`: return without waiting for the CI; it's passed the final prevalence
+	// label (with CI if available) when ready.
+	async function buildRasterPopupProps(
+		clickCoordinates: [number, number],
+		{
+			showLoading = false,
+			onDeferredCI
+		}: { showLoading?: boolean; onDeferredCI?: (label: string) => void } = {}
+	): Promise<any | null> {
 		const currentRasterLayers = $rasterLayers;
 
 		// Check if any raster layer is visible
@@ -334,9 +374,8 @@
 		);
 
 		if (!hasVisibleRasterLayer) {
-			// No raster layers are visible, don't process click
-			isLoading.set(false);
-			return;
+			// No raster layers are visible
+			return null;
 		}
 
 		console.log(
@@ -352,7 +391,6 @@
 		// Debug: Log exact click coordinates and update debug info
 		console.log(`Map click at coordinates: lng=${clickCoordinates[0]}, lat=${clickCoordinates[1]}`);
 		debugInfo.lastClick = clickCoordinates;
-		debugInfo.pixelCoords = event.detail.point;
 		debugInfo.error = null;
 		debugInfo.rasterValue = null;
 		debugInfo.rasterClicked = false;
@@ -372,11 +410,10 @@
 			console.log('No raster layer at click location - not showing popover');
 			debugInfo.error = 'Click outside raster bounds';
 			debugInfo.rasterClicked = false;
-			isLoading.set(false);
-			return; // Don't show any popover for clicks outside raster
+			return null; // No raster popover for clicks outside raster
 		}
 
-		isLoading.set(true);
+		if (showLoading) isLoading.set(true);
 		try {
 			// Update debug info to show raster was clicked
 			debugInfo.rasterClicked = true;
@@ -409,8 +446,7 @@
 				debugInfo.error = 'No raster value (likely ocean or no-data area)';
 				debugInfo.rasterClicked = true; // We clicked on the raster layer bounds, but no data
 				debugInfo.rasterName = visibleRasterLayer.name;
-				isLoading.set(false);
-				return;
+				return null;
 			}
 
 			// Infer pathogen and age group from the layer name
@@ -485,42 +521,42 @@
 
 			const prevalencePercent = rasterValue * scaleFactor;
 
-			// Try to compute 95% CI using matching SE raster if available
-			let prevalenceLabel: string | null = null;
+			// 95% CI from the matching SE raster, if there is one. Loading that raster can
+			// take seconds the first time (then it's cached), so a caller can pass
+			// onDeferredCI to get the popup at once with the value alone and the full
+			// label once the CI is ready.
+			const computeCILabel = async (): Promise<string | null> => {
 			try {
 				// Derive SE URL by replacing _Pr.tif with _SE.tif
 				const seUrl = visibleRasterLayer.sourceUrl.replace('_Pr.tif', '_SE.tif');
 				if (seUrl !== visibleRasterLayer.sourceUrl) {
-					// Get SE raster from cache or load on the fly (do not add to map)
-					let cached = seRasterCache.get(seUrl);
-					if (!cached) {
-						const { bounds, rasterData, width, height } = await loadAndProcessGeoTIFF(seUrl, {
-							debugMode: false
-						});
-						cached = { bounds, rasterData, width, height };
-						seRasterCache.set(seUrl, cached);
-					}
-					// Sample SE value at click location using same mapping
-					const tempLayer: any = {
-						rasterData: cached.rasterData,
-						width: cached.width,
-						height: cached.height,
-						bounds: cached.bounds
-					};
-					const seValue = getRasterValueAtCoordinate(
-						tempLayer,
-						clickCoordinates[0],
-						clickCoordinates[1]
-					);
+					// Read just the one SE pixel at the click location (a few KB via range
+					// requests, instead of downloading and decoding the whole SE raster). It
+					// samples the same source pixel the old full-raster lookup did.
+					const seRaw = await readRasterValueAt(seUrl, clickCoordinates[0], clickCoordinates[1]);
+					// Same 2-decimal rounding getRasterValueAtCoordinate applies, so results
+					// are unchanged.
+					const seValue = seRaw === null ? null : Math.round(seRaw * 100) / 100;
 					if (seValue !== null && isFinite(seValue)) {
 						const halfWidth = 1.96 * seValue * scaleFactor;
 						const lower = Math.max(0, prevalencePercent - halfWidth);
 						const upper = Math.min(100, prevalencePercent + halfWidth);
-						prevalenceLabel = `${prevalencePercent.toFixed(2)} (${lower.toFixed(2)}–${upper.toFixed(2)})`;
+						return `${prevalencePercent.toFixed(2)} (${lower.toFixed(2)}–${upper.toFixed(2)})`;
 					}
 				}
 			} catch (ciErr) {
 				console.warn('Could not compute CI from SE raster:', ciErr);
+			}
+			return null;
+			};
+
+			let prevalenceLabel: string | null = null;
+			if (onDeferredCI) {
+				const valueOnly = prevalencePercent.toFixed(2);
+				prevalenceLabel = `${valueOnly} (interval loading…)`;
+				computeCILabel().then((label) => onDeferredCI(label ?? valueOnly));
+			} else {
+				prevalenceLabel = await computeCILabel();
 			}
 
 			// Get metadata for this layer if available
@@ -574,7 +610,7 @@
 			}
 
 			// Create properties that match the expected structure for MapPopover
-			popoverProperties = {
+			return {
 				// Required fields for popup display
 				heading: heading,
 				subheading: subheading,
@@ -602,13 +638,11 @@
 				colormap: visibleRasterLayer.colormap,
 				colormapReversed: visibleRasterLayer.colormapReversed
 			};
-
-			popoverCoordinates = clickCoordinates;
-			showPopover = true;
 		} catch (error) {
 			console.error('Error processing raster data for popover:', error);
+			return null;
 		} finally {
-			isLoading.set(false);
+			if (showLoading) isLoading.set(false);
 		}
 	}
 
@@ -630,6 +664,7 @@
 		showMultiPointPopover = false;
 		popoverCoordinates = null;
 		popoverProperties = null;
+		resetRasterTab();
 		multiPointFeatures = [];
 	}
 
@@ -641,12 +676,51 @@
 		closePointPopovers();
 	}
 
+	// Drops the raster tab and any deferred CI label, and invalidates pending fetches for
+	// them (rasterTabRequest also guards the empty-map popup's deferred CI).
+	function resetRasterTab() {
+		rasterTabRequest++;
+		rasterTabProperties = null;
+		rasterTabLoading = false;
+		popoverCILabel = null;
+	}
+
+	// A single study's popup gets a Raster tab when a visible raster covers the study's
+	// location. A fanned-out (spiderfied) dot is drawn away from the study, so it carries
+	// the true location as siteLng/siteLat; otherwise the dot's own position is used.
+	async function loadRasterTab(properties: any, coordinates: [number, number]) {
+		const site: [number, number] =
+			typeof properties?.siteLng === 'number' && typeof properties?.siteLat === 'number'
+				? [properties.siteLng, properties.siteLat]
+				: coordinates;
+		if (!findVisibleRasterLayerAtCoordinate($rasterLayers, site[0], site[1])) return;
+
+		const request = ++rasterTabRequest;
+		rasterTabLoading = true;
+		// Show the value as soon as it's read; the CI (from the _SE raster, slow on its
+		// first load) fills in when ready. With the _SE raster already cached the label
+		// can arrive before rasterProps is stored, so hold it until then.
+		let earlyLabel: string | null = null;
+		const rasterProps = await buildRasterPopupProps(site, {
+			onDeferredCI: (label) => {
+				if (request !== rasterTabRequest) return;
+				if (rasterTabProperties) rasterTabProperties = { ...rasterTabProperties, prevalence: label };
+				else earlyLabel = label;
+			}
+		});
+		if (request !== rasterTabRequest) return; // popup closed or replaced meanwhile
+		rasterTabLoading = false;
+		// null (e.g. no data there) removes the tab
+		rasterTabProperties = rasterProps && earlyLabel ? { ...rasterProps, prevalence: earlyLabel } : rasterProps;
+	}
+
 	function handlePointClick(event: CustomEvent) {
 		console.log('Map.svelte: handlePointClick called with:', event.detail);
 		showPopover = false;
 		showMultiPointPopover = false;
 		popoverCoordinates = null;
 		popoverProperties = null;
+		resetRasterTab();
 		multiPointFeatures = [];
 
 		const { coordinates, properties, multipleFeatures } = event.detail;
@@ -674,11 +748,12 @@
 			}
 		}
 
-		// Single point - show regular popover
+		// Single point - show regular popover, plus a Raster tab if a raster covers it
 		console.log('Extracted properties:', properties);
 		popoverCoordinates = coordinates;
 		popoverProperties = properties;
 		showPopover = true;
+		loadRasterTab(properties, coordinates);
 	}
 
 
@@ -812,8 +887,12 @@
 				coordinates={popoverCoordinates}
 				properties={popoverProperties}
 				visible={showPopover}
+				rasterTab={rasterTabProperties}
+				{rasterTabLoading}
+				prevalenceOverride={popoverCILabel}
 				on:close={() => {
 					showPopover = false;
+					resetRasterTab();
 				}}
 			/>
 		{/if}
