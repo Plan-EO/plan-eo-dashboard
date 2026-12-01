@@ -485,6 +485,30 @@ function getColorFromColormap(
  * Reproject EPSG:4326 (geographic) raster data to EPSG:3857 (Web Mercator)
  * This fixes vertical stretching when displaying geographic rasters on Web Mercator basemaps
  */
+/**
+ * Width/height of the Web Mercator grid processEPSG4326ToMercator reprojects an
+ * EPSG:4326 raster into: the source size, with one side grown to match the bounds'
+ * Mercator aspect ratio.
+ */
+function mercatorOutputSize(sourceWidth: number, sourceHeight: number, geoBounds: number[]): [number, number] {
+  const [west, south, east, north] = geoBounds;
+  const [mercWest, mercSouth] = latLngToMercator(west, south);
+  const [mercEast, mercNorth] = latLngToMercator(east, north);
+  const mercAspectRatio = (mercEast - mercWest) / (mercNorth - mercSouth);
+  const sourceAspectRatio = sourceWidth / sourceHeight;
+
+  let outputWidth = sourceWidth;
+  let outputHeight = sourceHeight;
+  if (mercAspectRatio > sourceAspectRatio) {
+    // Mercator is wider than source, increase output width
+    outputWidth = Math.round(sourceHeight * mercAspectRatio);
+  } else {
+    // Mercator is taller than source, increase output height
+    outputHeight = Math.round(sourceWidth / mercAspectRatio);
+  }
+  return [outputWidth, outputHeight];
+}
+
 async function processEPSG4326ToMercator(
   sourceData: any,
   sourceWidth: number,
@@ -500,28 +524,11 @@ async function processEPSG4326ToMercator(
   const [mercEast, mercNorth] = latLngToMercator(east, north);
 
 
-  // Calculate output dimensions - maintain similar pixel density
-  // For EPSG:4326, each pixel represents equal degrees
-  // For EPSG:3857, we need to account for Mercator distortion
+  // Output grid dimensions (shared with readRasterValueAt, which must map coordinates
+  // onto exactly this grid)
+  const [outputWidth, outputHeight] = mercatorOutputSize(sourceWidth, sourceHeight, geoBounds);
   const mercWidth = mercEast - mercWest;
   const mercHeight = mercNorth - mercSouth;
-
-  // Use source dimensions as a starting point, but adjust aspect ratio for Mercator
-  const mercAspectRatio = mercWidth / mercHeight;
-  const sourceAspectRatio = sourceWidth / sourceHeight;
-
-  let outputWidth = sourceWidth;
-  let outputHeight = sourceHeight;
-
-  // Adjust dimensions to match Mercator aspect ratio
-  if (mercAspectRatio > sourceAspectRatio) {
-    // Mercator is wider than source, increase output width
-    outputWidth = Math.round(sourceHeight * mercAspectRatio);
-  } else {
-    // Mercator is taller than source, increase output height
-    outputHeight = Math.round(sourceWidth / mercAspectRatio);
-  }
-
 
   // Find min/max values for rescaling
   let minValue = Infinity;
@@ -547,37 +554,46 @@ async function processEPSG4326ToMercator(
   if (!ctx) throw new Error('Could not get canvas context');
 
   const imageData = ctx.createImageData(outputWidth, outputHeight);
+  const pixels = imageData.data;
 
-  // Resample: for each output pixel, find corresponding input pixel
+  // Source column/row for each output column/row. In mercatorToLatLng longitude depends
+  // only on mercator X and latitude only on mercator Y, so these are computed once per
+  // column and per row (same calls, same results) instead of once per pixel. -1 marks
+  // a column/row outside the source raster.
+  const srcXForCol = new Int32Array(outputWidth);
+  for (let outX = 0; outX < outputWidth; outX++) {
+    const mercX = mercWest + (outX / outputWidth) * mercWidth;
+    const [lng] = mercatorToLatLng(mercX, mercNorth);
+    const normalizedX = (lng - west) / (east - west);
+    srcXForCol[outX] = normalizedX < 0 || normalizedX > 1 ? -1 : Math.floor(normalizedX * sourceWidth);
+  }
+  const srcYForRow = new Int32Array(outputHeight);
   for (let outY = 0; outY < outputHeight; outY++) {
+    const mercY = mercNorth - (outY / outputHeight) * mercHeight; // Y is flipped (top = north)
+    const [, lat] = mercatorToLatLng(mercWest, mercY);
+    const normalizedY = (north - lat) / (north - south);
+    srcYForRow[outY] = normalizedY < 0 || normalizedY > 1 ? -1 : Math.floor(normalizedY * sourceHeight);
+  }
+
+  // Resample: for each output pixel, take the nearest source pixel
+  for (let outY = 0; outY < outputHeight; outY++) {
+    const srcY = srcYForRow[outY];
     for (let outX = 0; outX < outputWidth; outX++) {
-      // Calculate Web Mercator coordinates for this output pixel
-      const mercX = mercWest + (outX / outputWidth) * mercWidth;
-      const mercY = mercNorth - (outY / outputHeight) * mercHeight; // Y is flipped (top = north)
+      const srcX = srcXForCol[outX];
 
-      // Convert Web Mercator to lat/lng
-      const [lng, lat] = mercatorToLatLng(mercX, mercY);
-
-      // Find corresponding pixel in source raster (EPSG:4326)
-      // Source pixels are evenly distributed in degrees
-      const normalizedX = (lng - west) / (east - west);
-      const normalizedY = (north - lat) / (north - south);
-
-      // Clamp to valid range
-      if (normalizedX < 0 || normalizedX > 1 || normalizedY < 0 || normalizedY > 1) {
+      // Outside the source raster
+      if (srcX < 0 || srcY < 0) {
         // Outside source bounds - mark as no-data
         const outIndex = outY * outputWidth + outX;
         rawDataCopy[outIndex] = NaN;
-        imageData.data[outIndex * 4] = 0;
-        imageData.data[outIndex * 4 + 1] = 0;
-        imageData.data[outIndex * 4 + 2] = 0;
-        imageData.data[outIndex * 4 + 3] = 0; // Transparent
+        pixels[outIndex * 4] = 0;
+        pixels[outIndex * 4 + 1] = 0;
+        pixels[outIndex * 4 + 2] = 0;
+        pixels[outIndex * 4 + 3] = 0; // Transparent
         continue;
       }
 
       // Sample from source using nearest neighbor
-      const srcX = Math.floor(normalizedX * sourceWidth);
-      const srcY = Math.floor(normalizedY * sourceHeight);
       const srcIndex = srcY * sourceWidth + srcX;
 
       const value = sourceData[0][srcIndex];
@@ -588,23 +604,23 @@ async function processEPSG4326ToMercator(
 
       // Check for no-data
       if (isNaN(value) || value < -1e10 || value > 1e10 || value === -9999 || value === -999) {
-        imageData.data[outIndex * 4] = 0;
-        imageData.data[outIndex * 4 + 1] = 0;
-        imageData.data[outIndex * 4 + 2] = 0;
-        imageData.data[outIndex * 4 + 3] = 0; // Transparent
+        pixels[outIndex * 4] = 0;
+        pixels[outIndex * 4 + 1] = 0;
+        pixels[outIndex * 4 + 2] = 0;
+        pixels[outIndex * 4 + 3] = 0; // Transparent
       } else {
         // Apply colormap
         if (options.debugMode) {
-          imageData.data[outIndex * 4] = 0;
-          imageData.data[outIndex * 4 + 1] = 0;
-          imageData.data[outIndex * 4 + 2] = 0;
-          imageData.data[outIndex * 4 + 3] = 255;
+          pixels[outIndex * 4] = 0;
+          pixels[outIndex * 4 + 1] = 0;
+          pixels[outIndex * 4 + 2] = 0;
+          pixels[outIndex * 4 + 3] = 255;
         } else {
           const [r, g, b] = getColorFromColormap(value, rescale, options.colormap, options.reversed);
-          imageData.data[outIndex * 4] = r;
-          imageData.data[outIndex * 4 + 1] = g;
-          imageData.data[outIndex * 4 + 2] = b;
-          imageData.data[outIndex * 4 + 3] = 255;
+          pixels[outIndex * 4] = r;
+          pixels[outIndex * 4 + 1] = g;
+          pixels[outIndex * 4 + 2] = b;
+          pixels[outIndex * 4 + 3] = 255;
         }
       }
     }
@@ -650,16 +666,6 @@ export async function processGeoTIFF(
     );
   }
 
-  // Create a canvas to render the data (for EPSG:3857 or unknown projections)
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('Could not get canvas context');
-
-  // Create an ImageData object
-  const imageData = ctx.createImageData(width, height);
 
   // Find data range to determine no-data values
   let minValue = Infinity;
@@ -718,6 +724,17 @@ export async function processGeoTIFF(
   // Use provided rescale values or default to the detected range
   const rescale: [number, number] = options.rescale || [minValue, maxValue];
   const noDataThreshold = options.noDataThreshold || 0.01;
+
+  // Create a canvas to render the data (for EPSG:3857 or unknown projections)
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Could not get canvas context');
+
+  // Create an ImageData object
+  const imageData = ctx.createImageData(width, height);
 
   // Apply colormap to raster data with better no-data handling
   // IMPORTANT: Use rawDataCopy for consistency with what we store
@@ -812,6 +829,57 @@ export function recolorRasterData(
 /**
  * Load and process a GeoTIFF from a URL
  */
+/**
+ * Projection of a GeoTIFF ('EPSG:4326', 'EPSG:3857', ...) from its geokeys, falling back
+ * to the bounds' magnitude; also stored as metadata.projection.
+ */
+function detectProjectionInfo(image: any, metadata: GeoTIFFMetadata): string | null {
+  let projectionInfo: string | null = null;
+  try {
+    const geoKeys = image.getGeoKeys();
+    if (geoKeys) {
+      // Check for projected coordinate system (like EPSG:3857)
+      if (geoKeys.ProjectedCSTypeGeoKey) {
+        projectionInfo = `EPSG:${geoKeys.ProjectedCSTypeGeoKey}`;
+      }
+      // Check for geographic coordinate system (like EPSG:4326)
+      else if (geoKeys.GeographicTypeGeoKey) {
+        projectionInfo = `EPSG:${geoKeys.GeographicTypeGeoKey}`;
+      }
+      // Check GTModelTypeGeoKey to distinguish between geographic and projected
+      else if (geoKeys.GTModelTypeGeoKey) {
+        if (geoKeys.GTModelTypeGeoKey === 1) {
+          // ModelTypeProjected
+          projectionInfo = 'EPSG:3857'; // Assume Web Mercator if projected but no specific key
+        } else if (geoKeys.GTModelTypeGeoKey === 2) {
+          // ModelTypeGeographic
+          projectionInfo = 'EPSG:4326'; // Assume WGS84 if geographic but no specific key
+        }
+      }
+    }
+
+    // Fallback: detect projection from bounds magnitude
+    if (!projectionInfo && metadata.bounds) {
+      const bounds = metadata.bounds as number[];
+      const maxAbsValue = Math.max(...bounds.map(Math.abs));
+
+      if (maxAbsValue > 200) {
+        // Bounds are in meters (Web Mercator range is ~±20,037,508)
+        projectionInfo = 'EPSG:3857';
+      } else if (maxAbsValue <= 180) {
+        // Bounds are in degrees (WGS84 range is ±180°)
+        projectionInfo = 'EPSG:4326';
+      }
+    }
+
+    // Store projection info in metadata
+    metadata.projection = projectionInfo;
+  } catch (err) {
+    console.warn('GeoTIFF Processor: Error extracting projection info:', err);
+  }
+  return projectionInfo;
+}
+
 export async function loadAndProcessGeoTIFF(
   url: string,
   options: ProcessingOptions = {}
@@ -829,49 +897,7 @@ export async function loadAndProcessGeoTIFF(
     const { image, metadata } = await loadGeoTIFF(url);
 
     // Extract projection information from GeoTIFF metadata
-    let projectionInfo: string | null = null;
-    try {
-      const geoKeys = image.getGeoKeys();
-      if (geoKeys) {
-        // Check for projected coordinate system (like EPSG:3857)
-        if (geoKeys.ProjectedCSTypeGeoKey) {
-          projectionInfo = `EPSG:${geoKeys.ProjectedCSTypeGeoKey}`;
-        }
-        // Check for geographic coordinate system (like EPSG:4326)
-        else if (geoKeys.GeographicTypeGeoKey) {
-          projectionInfo = `EPSG:${geoKeys.GeographicTypeGeoKey}`;
-        }
-        // Check GTModelTypeGeoKey to distinguish between geographic and projected
-        else if (geoKeys.GTModelTypeGeoKey) {
-          if (geoKeys.GTModelTypeGeoKey === 1) {
-            // ModelTypeProjected
-            projectionInfo = 'EPSG:3857'; // Assume Web Mercator if projected but no specific key
-          } else if (geoKeys.GTModelTypeGeoKey === 2) {
-            // ModelTypeGeographic
-            projectionInfo = 'EPSG:4326'; // Assume WGS84 if geographic but no specific key
-          }
-        }
-      }
-
-      // Fallback: detect projection from bounds magnitude
-      if (!projectionInfo && metadata.bounds) {
-        const bounds = metadata.bounds as number[];
-        const maxAbsValue = Math.max(...bounds.map(Math.abs));
-
-        if (maxAbsValue > 200) {
-          // Bounds are in meters (Web Mercator range is ~±20,037,508)
-          projectionInfo = 'EPSG:3857';
-        } else if (maxAbsValue <= 180) {
-          // Bounds are in degrees (WGS84 range is ±180°)
-          projectionInfo = 'EPSG:4326';
-        }
-      }
-
-      // Store projection info in metadata
-      metadata.projection = projectionInfo;
-    } catch (err) {
-      console.warn('GeoTIFF Processor: Error extracting projection info:', err);
-    }
+    const projectionInfo = detectProjectionInfo(image, metadata);
 
     // Initialize bounds with a default value to avoid null issues
     let bounds = (metadata.bounds as number[]) || [-180, -90, 180, 90]; // Default to global bounds if null
@@ -894,4 +920,90 @@ export async function loadAndProcessGeoTIFF(
     console.error('GeoTIFF Processor: Error processing GeoTIFF:', error);
     throw error;
   }
+}
+
+// Headers of rasters read one pixel at a time (readRasterValueAt), so repeat reads
+// of the same file skip re-fetching it.
+const valueReaderCache = new Map<
+  string,
+  Promise<{ image: any; projection: string | null; originalBounds: number[]; bounds: number[] }>
+>();
+
+function openForValueReads(url: string) {
+  let opened = valueReaderCache.get(url);
+  if (!opened) {
+    opened = (async () => {
+      const { image, metadata } = await loadGeoTIFF(url);
+      const projection = detectProjectionInfo(image, metadata);
+      const originalBounds = metadata.bounds as number[];
+      const bounds = validateBounds(
+        (metadata.bounds as number[]) || [-180, -90, 180, 90],
+        projection || undefined
+      );
+      return { image, projection, originalBounds, bounds };
+    })();
+    opened.catch(() => valueReaderCache.delete(url)); // let a failed open be retried
+    valueReaderCache.set(url, opened);
+  }
+  return opened;
+}
+
+/**
+ * The value of the raster at `url` at (lng, lat), reading only the single pixel needed
+ * (one strip/tile via HTTP range requests) instead of downloading and decoding the
+ * whole file. It picks exactly the source pixel the full pipeline would sample --
+ * loadAndProcessGeoTIFF (incl. its EPSG:4326 -> Mercator reprojection) followed by
+ * getRasterValueAtCoordinate -- so values match it; unlike that function, it doesn't
+ * round. Returns null for no-data or outside the raster.
+ */
+export async function readRasterValueAt(url: string, lng: number, lat: number): Promise<number | null> {
+  const { image, projection, originalBounds, bounds } = await openForValueReads(url);
+  const sourceWidth = image.getWidth();
+  const sourceHeight = image.getHeight();
+
+  // Pixel in the displayed grid, as getRasterValueAtCoordinate computes it
+  lng = ((lng + 180) % 360) - 180;
+  const [west, south, east, north] = bounds;
+  if (lng < west || lng > east || lat < south || lat > north) return null;
+
+  const reprojected = projection === 'EPSG:4326' && !!originalBounds && originalBounds.length === 4;
+  const [gridWidth, gridHeight] = reprojected
+    ? mercatorOutputSize(sourceWidth, sourceHeight, originalBounds)
+    : [sourceWidth, sourceHeight];
+
+  const mercY = (latDeg: number) => {
+    const clamped = Math.max(-WEB_MERCATOR_MAX_LATITUDE, Math.min(WEB_MERCATOR_MAX_LATITUDE, latDeg));
+    return Math.log(Math.tan(Math.PI / 4 + (clamped * Math.PI) / 180 / 2));
+  };
+  const gridX = Math.min(gridWidth - 1, Math.floor(((lng - west) / (east - west)) * gridWidth));
+  const yNorth = mercY(north);
+  const gridY = Math.min(
+    gridHeight - 1,
+    Math.floor(((yNorth - mercY(lat)) / (yNorth - mercY(south))) * gridHeight)
+  );
+  if (gridX < 0 || gridX >= gridWidth || gridY < 0 || gridY >= gridHeight) return null;
+
+  // Source pixel behind that grid pixel, as processEPSG4326ToMercator's resampling loop
+  // finds it (nearest neighbour); without reprojection the grid is the source.
+  let index = gridY * sourceWidth + gridX;
+  if (reprojected) {
+    const [gWest, gSouth, gEast, gNorth] = originalBounds;
+    const [mercWest, mercSouth] = latLngToMercator(gWest, gSouth);
+    const [mercEast, mercNorth] = latLngToMercator(gEast, gNorth);
+    const mercX = mercWest + (gridX / gridWidth) * (mercEast - mercWest);
+    const mercYm = mercNorth - (gridY / gridHeight) * (mercNorth - mercSouth);
+    const [pLng, pLat] = mercatorToLatLng(mercX, mercYm);
+    const nx = (pLng - gWest) / (gEast - gWest);
+    const ny = (gNorth - pLat) / (gNorth - gSouth);
+    if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return null;
+    index = Math.floor(ny * sourceHeight) * sourceWidth + Math.floor(nx * sourceWidth);
+  }
+  if (index < 0 || index >= sourceWidth * sourceHeight) return null;
+  const col = index % sourceWidth;
+  const row = Math.floor(index / sourceWidth);
+
+  const data = await image.readRasters({ window: [col, row, col + 1, row + 1] });
+  const value = data[0][0];
+  if (isNaN(value) || value < -1e10 || value > 1e10 || value === -9999 || value === -999) return null;
+  return value;
 }
