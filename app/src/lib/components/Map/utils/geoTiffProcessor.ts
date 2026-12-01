@@ -24,6 +24,16 @@ export interface GeoTIFFMetadata {
 /**
  * Interface for GeoTIFF processing options
  */
+/**
+ * True for a raster pixel value that means "no data" (ocean, outside coverage). The
+ * rasters use different codes: NaN (e.g. housing), -9999 (e.g. water, sanitation,
+ * livestock) and -3.4e38 (Shigella). Use this everywhere a value is drawn, so a first
+ * draw and a recolor (colormap change) agree.
+ */
+export function isNoDataValue(value: number): boolean {
+  return isNaN(value) || value < -1e10 || value > 1e10 || value === -9999 || value === -999;
+}
+
 export interface ProcessingOptions {
   colormap?: string; // e.g., 'viridis'
   reversed?: boolean; // If true, flip which end of the scale represents high values
@@ -603,7 +613,7 @@ async function processEPSG4326ToMercator(
       rawDataCopy[outIndex] = value;
 
       // Check for no-data
-      if (isNaN(value) || value < -1e10 || value > 1e10 || value === -9999 || value === -999) {
+      if (isNoDataValue(value)) {
         pixels[outIndex * 4] = 0;
         pixels[outIndex * 4 + 1] = 0;
         pixels[outIndex * 4 + 2] = 0;
@@ -686,7 +696,7 @@ export async function processGeoTIFF(
     const value = rasterData[0][i]; // First band
     // Check for sentinel/no-data values
     // GeoTIFF often uses specific sentinel values like -9999, -999, etc.
-    if (isNaN(value) || value < -1e10 || value > 1e10 || value === -9999 || value === -999) {
+    if (isNoDataValue(value)) {
       rawDataCopy[i] = NaN; // Store NaN for no-data values
       noDataCount++;
     } else {
@@ -750,7 +760,7 @@ export async function processGeoTIFF(
       // Check for no-data values
       // Only NaN and extreme values are considered no-data
       // 0 is a valid value (0% prevalence) and should be colored
-      if (isNaN(value) || value < -1e10 || value > 1e10) {
+      if (isNoDataValue(value)) {
         // Transparent for no-data values
         imageData.data[canvasIndex * 4] = 0;
         imageData.data[canvasIndex * 4 + 1] = 0;
@@ -808,7 +818,7 @@ export function recolorRasterData(
 
   for (let i = 0; i < width * height; i++) {
     const value = rasterData[i];
-    if (isNaN(value) || value < -1e10 || value > 1e10) {
+    if (isNoDataValue(value)) {
       imageData.data[i * 4] = 0;
       imageData.data[i * 4 + 1] = 0;
       imageData.data[i * 4 + 2] = 0;
@@ -1004,6 +1014,6 @@ export async function readRasterValueAt(url: string, lng: number, lat: number): 
 
   const data = await image.readRasters({ window: [col, row, col + 1, row + 1] });
   const value = data[0][0];
-  if (isNaN(value) || value < -1e10 || value > 1e10 || value === -9999 || value === -999) return null;
+  if (isNoDataValue(value)) return null;
   return value;
 }
