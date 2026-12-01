@@ -85,10 +85,11 @@ export function getRasterValueAtCoordinateFast(
   const index = pixelY * w + pixelX;
   const value = data[index];
 
-  // Fast no-data check - most values are valid, so optimize for that path
+  // Fast no-data check - most values are valid, so optimize for that path.
+  // Unrounded: rounding here, before callers convert proportion-scale (0-1)
+  // rasters to percent, would show e.g. 71.23% as 71%. Round only for display.
   if (!isNaN(value) && value > -1e10 && value < 1e10 && value !== -9999 && value !== -999) {
-    // Fast rounding to 2 decimal places
-    return ~~(value * 100 + 0.5) / 100;
+    return value;
   }
 
   return null;
@@ -154,9 +155,10 @@ export function getRasterValueAtCoordinate(
     return null;
   }
 
-  // Round to 2 decimal places for display
-  // Note: 0 is a valid value representing 0% prevalence
-  return Math.round(value * 100) / 100;
+  // Unrounded (0 is a valid value, 0% prevalence). Rounding here, before callers
+  // convert proportion-scale (0-1) rasters to percent, would show e.g. 71.23% as
+  // 71% and zero out small standard errors. Round only for display.
+  return value;
 }
 
 /**
