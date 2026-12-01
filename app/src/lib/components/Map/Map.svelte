@@ -891,8 +891,13 @@
 				{rasterTabLoading}
 				prevalenceOverride={popoverCILabel}
 				on:close={() => {
+					// Clear the closed popup's extras, but don't bump rasterTabRequest: a close
+					// can arrive while a new click is fetching, and must not cancel it. New
+					// clicks (and zoom/filter closes) bump it via resetRasterTab.
 					showPopover = false;
-					resetRasterTab();
+					rasterTabProperties = null;
+					rasterTabLoading = false;
+					popoverCILabel = null;
 				}}
 			/>
 		{/if}
