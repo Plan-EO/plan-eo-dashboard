@@ -11,6 +11,18 @@
 	export let coordinates: [number, number] | null = null;
 	export let properties: PointProperties | null = null;
 	export let visible = false;
+	// Optional second tab for a study popup: the raster popup's properties at the
+	// study's location (see buildRasterPopupProps in Map.svelte). While it's being
+	// fetched, rasterTabLoading shows the tab with "Loading…"; if it ends up null
+	// the tab bar goes away. With neither, the popup is the plain study popup.
+	export let rasterTab: any | null = null;
+	export let rasterTabLoading = false;
+	// For a raster popup that opened with the value alone: the final prevalence label
+	// (value with CI), applied in place when it arrives.
+	export let prevalenceOverride: string | null = null;
+
+	// Which tab is showing; reset to the study tab for each new popup.
+	let activeTab: 'study' | 'raster' = 'study';
 
 	// Event dispatcher for popup close
 	const dispatch = createEventDispatcher();
@@ -44,6 +56,8 @@
 				.addTo(map);
 		}
 
+		activeTab = 'study';
+
 		// Create new popup
 		popup = new maplibregl.Popup({
 			closeButton: true,
@@ -53,13 +67,14 @@
 			offset: 12
 		})
 			.setLngLat(coordinates)
-			.setHTML(createPopupContent(properties))
+			.setHTML(buildContent())
 			.addTo(map);
 
 		// Make popup draggable after it is rendered
 		requestAnimationFrame(() => {
 			if (popup) makePopupDraggable(popup);
 			if (popup) setupFootnoteToggle(popup);
+			if (popup) setupTabSwitching(popup);
 		});
 
 		popup.on('close', () => {
@@ -67,6 +82,65 @@
 			visible = false;
 			dispatch('close');
 		});
+	}
+
+	// Refresh the open popup's content when the raster tab's state changes (it's
+	// fetched after the popup opens). setHTML keeps the content box, so dragging and
+	// the tab click listener survive; footnote toggles are re-attached.
+	$: if (popup) refreshContent(rasterTab, rasterTabLoading, prevalenceOverride);
+
+	function refreshContent(_tab: unknown, _loading: boolean, _override: string | null) {
+		if (!popup || !properties) return;
+		if (!rasterTab && !rasterTabLoading) activeTab = 'study';
+		popup.setHTML(buildContent());
+		setupFootnoteToggle(popup);
+	}
+
+	// Study popups with raster data at the same spot get Study | Raster tabs (just one
+	// kind of data: the plain popup, no tab bar). Each tab reuses createPopupContent.
+	function buildContent(): string {
+		if (!properties) return '';
+		const mainProps =
+			properties.layerType && prevalenceOverride
+				? { ...properties, prevalence: prevalenceOverride }
+				: properties;
+		const studyHtml = createPopupContent(mainProps);
+		const hasRasterTab = !properties.layerType && (rasterTab || rasterTabLoading);
+		if (!hasRasterTab) return studyHtml;
+
+		const rasterHtml = rasterTab
+			? createPopupContent(rasterTab)
+			: '<div class="popup-tab-loading">Loading raster value…</div>';
+		const tab = (id: 'study' | 'raster', label: string) =>
+			`<button type="button" role="tab" class="popup-tab${activeTab === id ? ' active' : ''}" data-tab="${id}" aria-selected="${activeTab === id}">${label}</button>`;
+		return `
+      <div class="popup-tabs" role="tablist" aria-label="Data at this location">
+        ${tab('study', 'Study')}${tab('raster', 'Raster')}
+      </div>
+      <div class="popup-tab-panel" data-panel="study"${activeTab === 'study' ? '' : ' hidden'}>${studyHtml}</div>
+      <div class="popup-tab-panel" data-panel="raster"${activeTab === 'raster' ? '' : ' hidden'}>${rasterHtml}</div>`;
+	}
+
+	// One delegated listener on the popup element, so it keeps working after setHTML.
+	function setupTabSwitching(p: maplibregl.Popup) {
+		const el = p.getElement();
+		if (!el) return;
+		const onClick = (e: MouseEvent) => {
+			const btn = (e.target as HTMLElement).closest<HTMLElement>('.popup-tab');
+			if (!btn) return;
+			e.stopPropagation();
+			activeTab = btn.dataset.tab === 'raster' ? 'raster' : 'study';
+			el.querySelectorAll<HTMLElement>('.popup-tab').forEach((b) => {
+				const on = b.dataset.tab === activeTab;
+				b.classList.toggle('active', on);
+				b.setAttribute('aria-selected', String(on));
+			});
+			el.querySelectorAll<HTMLElement>('.popup-tab-panel').forEach((panel) => {
+				panel.hidden = panel.dataset.panel !== activeTab;
+			});
+		};
+		el.addEventListener('click', onClick);
+		(p as any)._tabCleanup = () => el.removeEventListener('click', onClick);
 	}
 
 	function makePopupDraggable(p: maplibregl.Popup) {
@@ -84,7 +158,7 @@
 		let startElX = 0, startElY = 0;
 
 		const onMouseDown = (e: MouseEvent) => {
-			if ((e.target as HTMLElement).closest('.maplibregl-popup-close-button')) return;
+			if ((e.target as HTMLElement).closest('.maplibregl-popup-close-button, .popup-tab')) return;
 			e.preventDefault();
 			e.stopPropagation();
 			dragging = true;
@@ -136,6 +210,9 @@
 	// Click-to-toggle for the footnote "i" info icon (was a hover/focus-only CSS
 	// tooltip, which could get stuck open once the icon received focus).
 	function setupFootnoteToggle(p: maplibregl.Popup) {
+		// Idempotent: content can be re-rendered (raster tab arriving), so drop any
+		// listeners from a previous call before attaching to the current icons.
+		(p as any)._footnoteCleanup?.();
 		const el = p.getElement();
 		if (!el) return;
 
@@ -202,6 +279,7 @@
 		if (popup) {
 			(popup as any)._dragCleanup?.();
 			(popup as any)._footnoteCleanup?.();
+			(popup as any)._tabCleanup?.();
 			popup.remove();
 			popup = null;
 		}
@@ -426,6 +504,42 @@
 		font-size: 18px;
 		border-radius: 8px;
 	}
+	:global(.popup-tabs) {
+		display: flex;
+		gap: 4px;
+		/* Equal side margins (the right one clears the close button) keep the tabs centered */
+		margin: 0 36px 12px 36px;
+		padding: 3px;
+		background: #f1f3f5;
+		border-radius: 8px;
+	}
+
+	:global(.popup-tab) {
+		flex: 1;
+		padding: 6px 10px;
+		border: 0;
+		border-radius: 6px;
+		background: transparent;
+		color: #6b7280;
+		font-size: 13px;
+		font-weight: 600;
+		cursor: pointer;
+	}
+
+	:global(.popup-tab.active) {
+		background: #ffffff;
+		color: #1f2937;
+		box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+	}
+
+	:global(.popup-tab-loading) {
+		padding: 16px 0;
+		color: #666;
+		font-size: 13px;
+		font-style: italic;
+		text-align: center;
+	}
+
 	:global(.popup-title) {
 		display: flex;
 		justify-content: space-between;

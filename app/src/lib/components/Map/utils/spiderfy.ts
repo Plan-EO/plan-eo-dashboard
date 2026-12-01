@@ -267,7 +267,10 @@ function buildLayout(map: MaplibreMap, center: [number, number], leafProperties:
       type: 'Feature' as const,
       id: i,
       geometry: { type: 'Point' as const, coordinates: [leafLngLat.lng, leafLngLat.lat] },
-      properties
+      // The leaf is drawn offset from the group; keep the study's true location so a
+      // popup's Raster tab reads the raster there, not at the drawn position. (Two
+      // numbers, as MapLibre stringifies array properties.)
+      properties: { ...properties, siteLng: center[0], siteLat: center[1] }
     };
   });
 
