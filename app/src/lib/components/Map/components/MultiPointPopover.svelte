@@ -3,6 +3,7 @@
 	import type { Map as MaplibreMap } from 'maplibre-gl';
 	import { formatItalicText, formatDropdownText } from '../utils/textFormatter';
 	import type { PointProperties } from '$lib/types';
+	import { NOT_REPORTED_LABEL, NOT_REPORTED_COLOR, NOT_REPORTED_BADGE_STYLE, isPrevalenceNotReported, notReportedNoteHtml } from '../utils/prevalenceDisplay';
 	import { createEventDispatcher, onMount, onDestroy } from 'svelte';
 
 	const dispatch = createEventDispatcher();
@@ -142,10 +143,11 @@
 		let itemsHtml = '';
 		features.forEach((feature, index) => {
 			const props = feature.properties as PointProperties;
-			const prevalence =
-				(props.prevalence && props.prevalence.trim()) ||
-				(props.prevalenceValue * 100).toFixed(1) + '%';
-			const color = getPrevalenceColor(props.prevalenceValue);
+			const notReported = isPrevalenceNotReported(props);
+			const prevalence = notReported
+				? NOT_REPORTED_LABEL
+				: (props.prevalence && props.prevalence.trim()) || (props.prevalenceValue * 100).toFixed(1) + '%';
+			const color = notReported ? NOT_REPORTED_COLOR : getPrevalenceColor(props.prevalenceValue);
 			const designColor = getDesignColor(props.design);
 
 			itemsHtml += `
@@ -163,9 +165,9 @@
 										<span class="meta-text">${formatDropdownText(props.syndrome)}</span>
 									</div>
 								</div>
-								<span class="prevalence-badge" style="background-color: ${color}">
+								<span class="prevalence-badge" style="background-color: ${color};${notReported ? NOT_REPORTED_BADGE_STYLE : ''}">
 									${prevalence}
-								</span>
+								</span>${notReported ? notReportedNoteHtml() : ''}
 							</div>
 							<div class="item-footer">
 								<span class="design-label">${formatDropdownText(props.design)}</span>
@@ -320,11 +322,13 @@
 			typeof props.prevalenceValue === 'number' && isFinite(props.prevalenceValue)
 				? props.prevalenceValue * 100
 				: 0;
-		const prevalenceDisplay =
-			(props.prevalence && props.prevalence.trim()) || prevalencePercent.toFixed(2) + '%';
+		const notReported = isPrevalenceNotReported(props);
+		const prevalenceDisplay = notReported
+			? NOT_REPORTED_LABEL
+			: (props.prevalence && props.prevalence.trim()) || prevalencePercent.toFixed(2) + '%';
 
-		// Determine prevalence color based on decimal value
-		const prevalenceColor = getPrevalenceColor(props.prevalenceValue);
+		// Determine prevalence color based on decimal value (neutral when not reported)
+		const prevalenceColor = notReported ? NOT_REPORTED_COLOR : getPrevalenceColor(props.prevalenceValue);
 
 		// Format pathogen name with italic support
 		const pathogenFormatted = formatItalicText(props.pathogen);
@@ -356,9 +360,9 @@
 					<div class="info-row">
 						<div class="info-label">Prevalence (%):</div>
 						<div class="info-value">
-							<span class="prevalence-badge" style="background-color: ${prevalenceColor}">
+							<span class="prevalence-badge" style="background-color: ${prevalenceColor};${notReported ? NOT_REPORTED_BADGE_STYLE : ''}">
 								${prevalenceDisplay}
-							</span>
+							</span>${notReported ? notReportedNoteHtml() : ''}
 						</div>
 					</div>
 					<div class="info-row">

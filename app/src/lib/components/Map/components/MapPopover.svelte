@@ -5,6 +5,7 @@
 	import type { PointProperties } from '$lib/types';
 	import { formatItalicText, formatDropdownText } from '../utils/textFormatter';
 	import { getColormapGradientCss, getColormapColorCss } from '../utils/geoTiffProcessor';
+	import { NOT_REPORTED_LABEL, NOT_REPORTED_COLOR, NOT_REPORTED_BADGE_STYLE, isPrevalenceNotReported, notReportedNoteHtml } from '../utils/prevalenceDisplay';
 
 	// Props
 	export let map: Map | null = null;
@@ -316,8 +317,12 @@
 			typeof props.prevalenceValue === 'number' && isFinite(props.prevalenceValue)
 				? props.prevalenceValue * 100
 				: 0;
-		const prevalenceLabel =
-			(props.prevalence && props.prevalence.trim()) || prevalencePercent.toFixed(2) + '%';
+		// A study without a reported prevalence (blank Prevalence/PREV) says so rather
+		// than falling back to PREV, which would read as 0%.
+		const notReported = !props.layerType && isPrevalenceNotReported(props);
+		const prevalenceLabel = notReported
+			? NOT_REPORTED_LABEL
+			: (props.prevalence && props.prevalence.trim()) || prevalencePercent.toFixed(2) + '%';
 
 		// For raster popovers, color the prevalence badge to match the layer's
 		// actual current color scale/orientation instead of a fixed scheme
@@ -330,7 +335,9 @@
 					props.colormap,
 					props.colormapReversed
 				)
-			: getPrevalenceColor(props.prevalenceValue);
+			: notReported
+				? NOT_REPORTED_COLOR
+				: getPrevalenceColor(props.prevalenceValue);
 
 		// Format pathogen name with italic support
 		const pathogenFormatted = formatItalicText(props.pathogen);
@@ -382,9 +389,9 @@
 					<div class="info-row">
 						<div class="info-label">Prevalence (%):</div>
             <div class="info-value">
-              <span class="prevalence-badge" style="background-color: ${prevalenceColor}">
+              <span class="prevalence-badge" style="background-color: ${prevalenceColor};${notReported ? NOT_REPORTED_BADGE_STYLE : ''}">
 				${prevalenceLabel}
-              </span>
+              </span>${notReported ? notReportedNoteHtml() : ''}
             </div>
           </div>
           ${colorBar}
