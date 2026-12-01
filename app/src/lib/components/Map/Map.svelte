@@ -533,10 +533,7 @@
 					// Read just the one SE pixel at the click location (a few KB via range
 					// requests, instead of downloading and decoding the whole SE raster). It
 					// samples the same source pixel the old full-raster lookup did.
-					const seRaw = await readRasterValueAt(seUrl, clickCoordinates[0], clickCoordinates[1]);
-					// Same 2-decimal rounding getRasterValueAtCoordinate applies, so results
-					// are unchanged.
-					const seValue = seRaw === null ? null : Math.round(seRaw * 100) / 100;
+					const seValue = await readRasterValueAt(seUrl, clickCoordinates[0], clickCoordinates[1]);
 					if (seValue !== null && isFinite(seValue)) {
 						const halfWidth = 1.96 * seValue * scaleFactor;
 						const lower = Math.max(0, prevalencePercent - halfWidth);
@@ -935,7 +932,7 @@
 				{#if debugInfo.hoverInRaster}
 					<div class="text-purple-600">Raster: {debugInfo.hoverRasterName}</div>
 					{#if debugInfo.hoverRasterValue !== null}
-						<div class="font-bold text-purple-600">Value: {debugInfo.hoverRasterValue}%</div>
+						<div class="font-bold text-purple-600">Value: {debugInfo.hoverRasterValue.toFixed(2)}%</div>
 					{:else}
 						<div class="text-orange-500">No data at hover</div>
 					{/if}

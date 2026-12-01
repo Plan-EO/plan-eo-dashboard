@@ -953,8 +953,8 @@ function openForValueReads(url: string) {
  * (one strip/tile via HTTP range requests) instead of downloading and decoding the
  * whole file. It picks exactly the source pixel the full pipeline would sample --
  * loadAndProcessGeoTIFF (incl. its EPSG:4326 -> Mercator reprojection) followed by
- * getRasterValueAtCoordinate -- so values match it; unlike that function, it doesn't
- * round. Returns null for no-data or outside the raster.
+ * getRasterValueAtCoordinate -- so values match it. Returns null for no-data or
+ * outside the raster.
  */
 export async function readRasterValueAt(url: string, lng: number, lat: number): Promise<number | null> {
   const { image, projection, originalBounds, bounds } = await openForValueReads(url);
