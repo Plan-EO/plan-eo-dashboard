@@ -1,7 +1,7 @@
 <script lang="ts">
 	import * as maplibregl from 'maplibre-gl';
 	import type { Map } from 'maplibre-gl';
-	import { createEventDispatcher } from 'svelte';
+	import { createEventDispatcher, onDestroy } from 'svelte';
 	import type { PointProperties } from '$lib/types';
 	import { formatItalicText, formatDropdownText } from '../utils/textFormatter';
 	import { getColormapGradientCss, getColormapColorCss } from '../utils/geoTiffProcessor';
@@ -26,6 +26,12 @@
 
 	// Event dispatcher for popup close
 	const dispatch = createEventDispatcher();
+
+	// Map.svelte re-creates this component for each new popup (it sits in an {#if} on the
+	// popup's coordinates). Without this, the destroyed instance's MapLibre popup and its
+	// document "click outside" listener would linger, and that listener would close things
+	// out from under the next popup on the following click.
+	onDestroy(() => cleanup());
 
 	// Local popup instance
 	let popup: maplibregl.Popup | null = null;
@@ -77,11 +83,16 @@
 			if (popup) setupTabSwitching(popup);
 		});
 
-		popup.on('close', () => {
+		// A real close (× button) tells the parent. cleanup() detaches this first, so
+		// removing the old popup to show a new one doesn't look like a user close (which
+		// would make the parent drop the new popup's pending raster data).
+		const onClose = () => {
 			cleanup();
 			visible = false;
 			dispatch('close');
-		});
+		};
+		popup.on('close', onClose);
+		(popup as any)._onClose = onClose;
 	}
 
 	// Refresh the open popup's content when the raster tab's state changes (it's
@@ -280,6 +291,7 @@
 			(popup as any)._dragCleanup?.();
 			(popup as any)._footnoteCleanup?.();
 			(popup as any)._tabCleanup?.();
+			popup.off('close', (popup as any)._onClose);
 			popup.remove();
 			popup = null;
 		}
